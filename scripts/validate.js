@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, '..');
 const errors = [];
 const err = (file, msg) => errors.push(`${path.relative(root, file).split(path.sep).join('/')}: ${msg}`);
 
-const AGENT_KEYS = new Set(['name', 'description', 'tools', 'model', 'color', 'effort', 'maxTurns']);
+const AGENT_KEYS = new Set(['name', 'description', 'tools', 'model', 'color', 'effort', 'maxTurns', 'omitClaudeMd']);
 const SKILL_KEYS = new Set(['name', 'description', 'argument-hint', 'disable-model-invocation', 'allowed-tools']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const MODELS = new Set(['sonnet', 'opus', 'haiku', 'inherit']);
@@ -82,6 +82,9 @@ function checkAgents() {
       }
       if (data.maxTurns !== undefined && !/^[1-9]\d*$/.test(data.maxTurns)) {
         err(file, `maxTurns "${data.maxTurns}" must be a positive integer`);
+      }
+      if (data.omitClaudeMd !== undefined && data.omitClaudeMd !== 'true' && data.omitClaudeMd !== 'false') {
+        err(file, `omitClaudeMd "${data.omitClaudeMd}" must be true or false`);
       }
       if (data.color) {
         if (colors.has(data.color)) err(file, `color "${data.color}" already used by ${colors.get(data.color)}`);

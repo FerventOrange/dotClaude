@@ -293,6 +293,42 @@ describe('remove: manifest backup handling', () => {
   });
 });
 
+describe('merge: guard hook matcher', () => {
+  const TEMPLATE = path.join(REPO, 'settings', 'settings.json');
+  const readSettings = (cfg) => JSON.parse(fs.readFileSync(path.join(cfg, 'settings.json'), 'utf8'));
+  const merge = (e) => run('merge', e, ['--template', TEMPLATE]);
+  const guardEntries = (s) => s.hooks.PreToolUse.filter((x) => x.hooks.some((h) => h.command.includes('dotclaude/guard.js')));
+
+  test('template guard matcher covers Bash, PowerShell, Agent and Task', () => {
+    const tpl = JSON.parse(fs.readFileSync(TEMPLATE, 'utf8'));
+    assert.deepEqual(tpl.hooks.PreToolUse.find((x) => x.hooks.some((h) => h.command.includes('guard.js'))).matcher.split('|').sort(), ['Agent', 'Bash', 'PowerShell', 'Task']);
+  });
+
+  test('an old Bash|PowerShell guard entry is replaced, not duplicated; user entries are kept', () => {
+    const e = env();
+    const mine = { matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-own-hook.js' }] };
+    put(path.join(e.cfg, 'settings.json'), JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: `node "${e.cfg.replace(/\\/g, '/')}/dotclaude/guard.js"`, timeout: 10 }] },
+          mine,
+        ],
+      },
+    }));
+    const r = merge(e);
+    assert.equal(r.code, 0, r.out);
+    const s = readSettings(e.cfg);
+    const guards = guardEntries(s);
+    assert.equal(guards.length, 1);
+    assert.equal(guards[0].matcher, 'Bash|PowerShell|Agent|Task');
+    assert.ok(s.hooks.PreToolUse.some((x) => JSON.stringify(x) === JSON.stringify(mine)));
+    assert.ok(!s.hooks.PreToolUse.some((x) => x.matcher === 'Bash|PowerShell'));
+
+    assert.equal(merge(e).code, 0); // re-running stays idempotent
+    assert.equal(guardEntries(readSettings(e.cfg)).length, 1);
+  });
+});
+
 describe('--dry-run writes nothing', () => {
   test('agents --dry-run with adoptable agent, backup candidate and stale backup', { skip: NEEDS_TAG() }, () => {
     const e = env();
