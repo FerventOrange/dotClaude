@@ -53,7 +53,7 @@ Agents that exactly match a released dotClaude version (content hash in `install
 | Agent | Owns | Model |
 |-------|------|-------|
 | `git-agent` | Branches, commits, pushes, PRs, issues, tags, fork sync, merges (with approval) | sonnet |
-| `review-agent` | Code, security, PR, accessibility, and dependency review; dead-code findings | opus |
+| `review-agent` | Code, security, PR, accessibility, and dependency review; dead-code findings (read-only) | opus |
 | `implement-agent` | Application code: features, endpoints, components, auth, data/SQL, schemas | inherit |
 | `test-agent` | Unit and integration tests; running the suite | sonnet |
 | `debug-agent` | Root-cause analysis of errors and failing tests | inherit |
@@ -74,6 +74,8 @@ FOLLOW_UPS: <out-of-scope issues noticed, or "none">
 
 `review-agent` also emits `FINDINGS` (`F<n> [BLOCKING|MAJOR|MINOR|NIT] file:line - problem - fix`) and a `VERDICT: APPROVE | CHANGES_REQUESTED`.
 
+Every agent sets `omitClaudeMd: true`, so subagents do not see the installed `CLAUDE.md` or the project `CLAUDE.md`. The orchestrator passes what they need in each delegation (TASK, SCOPE, FILES OWNED, PROJECT, quoted AUTHORIZATIONS, and `CYCLE: <n>/3` plus prior finding ids for review and fix work).
+
 ## Workflow
 
 ```
@@ -82,17 +84,17 @@ Clarify -> Branch -> Implement -> Test -> Review loop -> Docs -> Commit & push +
                                            +-fix--+<-------------------------------------+
 ```
 
-1. **Clarify** - the orchestrator never assumes: it asks you through AskUserQuestion and waits for the answer before delegating. Any agent whose confidence is below 80%, or whose request is ambiguous or contradictory, stops and returns `NEEDS_CLARIFICATION` with specific questions instead of guessing.
+1. **Clarify** - the orchestrator makes routine judgment calls itself and states them. It asks you through AskUserQuestion, and waits, when different readings of the request would lead to materially different work or before a destructive or irreversible step you have not authorized. An agent facing the same kind of ambiguity stops and returns `NEEDS_CLARIFICATION` with specific questions instead of guessing.
 2. **Branch** - `git-agent` creates `<type>/<short-desc>` from an up-to-date main. Work never happens on main.
-3. **Implement** - `implement-agent`, `infra-agent`, or `docs-agent`, in parallel when files do not overlap.
+3. **Implement** - the orchestrator does small changes itself (a few files or a handful of tool calls). Larger, parallelizable, or context-heavy work goes to `implement-agent`, `infra-agent`, or `docs-agent`, in parallel when files do not overlap.
 4. **Test** - `test-agent` adds and runs tests; `debug-agent` handles failures.
-5. **Review loop** - `review-agent` reviews the diff. On `CHANGES_REQUESTED` each finding (`F1`, `F2`, ...) goes to its owning agent, which fixes only those; review then re-runs with the cycle number and prior findings. **Maximum 3 cycles** (local and PR review combined); if BLOCKING or MAJOR findings remain, they are escalated to you.
+5. **Review loop** - `git-agent` commits the work first so each review has a sha. `review-agent` runs a fresh full review of the diff, without the author's reasoning. On `CHANGES_REQUESTED` each finding (`F1`, `F2`, ...) goes to its owning agent, which fixes only those; `git-agent` commits, then a delta re-review checks the prior findings and the new changes. Confirm passes (PR head equals the approved sha) and quick passes (merge-only or docs-only changes since approval) do not count as cycles. One counter covers every review of a change: **maximum 3 cycles**; if BLOCKING or MAJOR findings remain, they are escalated to you. More cycles need your explicit approval, quoted in the delegation.
 6. **Docs** - `docs-agent` updates README/CHANGELOG when user-facing behavior changed.
 7. **Commit & push** - `git-agent` makes conventional commits, pushes the feature branch, and opens a PR.
-8. **PR review** - `review-agent` reviews the PR; further fixes count toward the 3-cycle cap.
+8. **PR review** - `review-agent` reviews the PR; passes that review new content count toward the 3-cycle cap.
 9. **Merge** - **only with your explicit approval**. `git-agent` then merges, deletes the branch, and syncs main.
 
-Agents stay in scope: anything they notice outside their task is reported under `FOLLOW_UPS`, never fixed silently. Force-pushes, history rewrites, and repository setting changes also require your approval.
+Agents stay in scope: anything they notice outside their task is reported under `FOLLOW_UPS`, never fixed silently. Git write commands go to `git-agent`. Force-pushes, history rewrites, and repository setting changes also require your approval.
 
 The step-by-step version of this workflow lives in the `/ship` skill; the installed `CLAUDE.md` keeps a short summary and points to it.
 
@@ -109,9 +111,11 @@ Installed to `<scope>/skills/<name>/SKILL.md`.
 
 ## Guard hook
 
-`hooks/guard.js` is a PreToolUse hook on the `Bash` and `PowerShell` tools. It fails open: an internal error allows the command. The settings template sets `onFailure: block` on the hook (Claude Code 2.1.295 or later); on older versions the installer omits it and prints a warning.
+`hooks/guard.js` is a PreToolUse hook on the `Bash`, `PowerShell`, `Agent`, and `Task` tools. It fails open: an internal error allows the command. The settings template sets `onFailure: block` on the hook (Claude Code 2.1.295 or later); on older versions the installer omits it and prints a warning.
 
 - **Denied:** `git commit` on the default branch; `git push` to the default branch (including bare `git push` while on it); `--no-verify` on commit or push; Claude attribution in commit, tag, PR, issue, or release message text. Only trailer and footer forms are matched (`Co-Authored-By: ... Claude` or `noreply@anthropic.com`, "Generated with [Claude Code](...)"); the rest of the command line is not inspected.
+- **Denied (PR format):** `gh pr create` or `gh pr edit` with a `--title` that is not `<type>/<scope> : <description>`, or a body (`--body`, or `--body-file` when readable) missing any of the headings `## Summary`, `## Changes`, `## Test plan`, `## Follow-ups`. Values the hook cannot read (shell expansion, stdin) are allowed.
+- **Denied (review cap):** an `Agent` or `Task` delegation whose prompt has a `CYCLE: n/m` line (at the start of its own line) with n over 3. The reason tells the orchestrator to escalate to you. An `AUTHORIZATIONS:` line containing `extend review cap` (optionally `to <k>`) and a quoted approval raises the limit.
 - **Ask (user confirmation):** force push to a non-default branch; deleting remote branches or tags; `git reset --hard`; `git clean -f`; `git branch -D`; `git worktree remove --force`; `git checkout .` / `git restore .`; `git merge` or `git rebase` while on the default branch; `gh pr merge`; `gh release create|delete`; `gh repo edit|delete`; `gh api` with DELETE/PUT/PATCH on repository settings, branches, or protection.
 
 The guard is a mistake-catcher for Claude's own commands, not a security boundary. It parses the command line directly and does not try to see through wrappers or indirection.

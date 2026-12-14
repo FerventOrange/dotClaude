@@ -49,6 +49,10 @@ function cases(title, list) {
 }
 const M = () => mainRepo;
 const PS = 'PowerShell';
+const TITLE = 'feat/guard : check pr titles';
+const SECTIONS = ['Summary', 'Changes', 'Test plan', 'Follow-ups'];
+const bodyWith = (heads, extra = '') => heads.map((h) => `## ${h}\n\ntext\n`).join('\n') + extra;
+const BODY = bodyWith(SECTIONS);
 
 
 cases('commit on default branch', [
@@ -109,7 +113,7 @@ describe('attribution', () => {
     ["git commit -F - <<'EOF'\nfeat: x\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>\nEOF", 'deny'],
     ["git commit -m \"$(cat <<'EOF'\nfeat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"", 'deny'],
     ['git commit -m "feat: x" -m "Co-authored-by: Claude"', 'deny'],
-    ['gh pr create --title x --body "Summary\n\n\u{1F916} Generated with [Claude Code](https://claude.com/claude-code)"', 'deny'],
+    [`gh pr create --title "${TITLE}" --body "${BODY}\n\u{1F916} Generated with [Claude Code](https://claude.com/claude-code)"`, 'deny'],
     ['git commit -m x --trailer "Co-authored-by: Claude <noreply@anthropic.com>"', 'deny'],
     ["cat > msg.txt <<'EOF'\nfeat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\ngit commit -F msg.txt", 'deny'],
     ["git commit -F - <<'EOF'\nfeat: x\n\nplain body\nEOF", null],
@@ -132,18 +136,18 @@ describe('attribution', () => {
     assert.equal(decide('git commit -m "feat: x`n`nCo-Authored-By: Claude <noreply@anthropic.com>"', featRepo, PS), 'deny');
   });
   test('PR body file describing the feature mid-sentence is allowed', () => {
-    fs.writeFileSync(path.join(featRepo, 'feature.md'), '## Summary\n\nThe guard now blocks the Co-Authored-By: Claude trailer and the Generated with Claude Code footer.\n- Rejects \u{1F916} footers and noreply@anthropic.com trailers\n');
-    assert.equal(decide('gh pr create --title "feat: guard" --body-file feature.md'), null);
+    fs.writeFileSync(path.join(featRepo, 'feature.md'), BODY + '\nThe guard now blocks the Co-Authored-By: Claude trailer and the Generated with Claude Code footer.\n- Rejects \u{1F916} footers and noreply@anthropic.com trailers\n');
+    assert.equal(decide(`gh pr create --title "${TITLE}" --body-file feature.md`), null);
   });
   test('heredoc body lines are not treated as commands', () => {
     assert.equal(decide("git commit -F - <<'EOF'\nfeat: x\ngit push --force origin main\nEOF"), null);
   });
   test('-F / --body-file files are read', () => {
-    fs.writeFileSync(path.join(featRepo, 'bad.md'), 'Body\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n');
-    fs.writeFileSync(path.join(featRepo, 'good.md'), 'Body only\n');
-    assert.equal(decide('gh pr create --title x --body-file bad.md'), 'deny');
+    fs.writeFileSync(path.join(featRepo, 'bad.md'), BODY + '\nCo-Authored-By: Claude <noreply@anthropic.com>\n');
+    fs.writeFileSync(path.join(featRepo, 'good.md'), BODY);
+    assert.equal(decide(`gh pr create --title "${TITLE}" --body-file bad.md`), 'deny');
     assert.equal(decide('git commit -F bad.md'), 'deny');
-    assert.equal(decide('gh pr create --title x --body-file good.md'), null);
+    assert.equal(decide(`gh pr create --title "${TITLE}" --body-file good.md`), null);
     assert.equal(decide('git commit -F missing.md'), null);
   });
 });
@@ -177,7 +181,7 @@ cases('destructive and history-rewriting commands ask', [
 cases('gh commands', [
   ['gh pr merge 5 --squash', 'ask'],
   ['gh pr view 5', null],
-  ['gh pr create --title x --body y', null],
+  [`gh pr create --title "${TITLE}" --body "${BODY}"`, null],
   ['gh release create v1.0.0 --notes x', 'ask'],
   ['gh release list', null],
   ['gh repo delete o/r --yes', 'ask'],
@@ -202,6 +206,201 @@ cases('chained, quoted and PowerShell commands', [
   ['git reset --hard 2>&1 | Out-Null', 'ask', null, PS],
   ['echo hi | git commit -F -', null],
 ]);
+
+describe('PR hygiene: gh pr create / edit', () => {
+  const reason = (command, tool = 'Bash') => {
+    const out = evaluate({ tool_name: tool, tool_input: { command }, cwd: featRepo }, {});
+    return out ? out.hookSpecificOutput.permissionDecisionReason : null;
+  };
+  const q = (s) => `"${s}"`;
+  const wf = (name, text) => fs.writeFileSync(path.join(featRepo, name), text);
+
+  const validTitles = [TITLE, 'fix/hooks.v2_x : handle edge', 'chore/release : v3.3.0', 'ci/gh-actions : pin node'];
+  for (const t of validTitles) test(`valid title passes in both shells: ${t}`, () => {
+    for (const tool of ['Bash', PS]) assert.equal(decide(`gh pr create --title "${t}" --body "${BODY}"`, featRepo, tool), null);
+  });
+
+  const badTitles = [
+    ['x', 'no type or scope'],
+    ['feat: guard', 'old colon style'],
+    ['feat/guard: no space before colon', 'missing space before colon'],
+    ['Feat/guard : Caps type', 'uppercase type'],
+    ['feat/Guard : caps scope', 'uppercase scope'],
+    ['feature/guard : unknown type', 'unknown type'],
+    ['feat/guard : ', 'empty description'],
+  ];
+  for (const [t, why] of badTitles) {
+    test(`bad title denied in both shells (${why})`, () => {
+      for (const tool of ['Bash', PS]) {
+        const r = reason(`gh pr create --title ${q(t)} --body ${q(BODY)}`, tool);
+        assert.match(r, /PR title/);
+        assert.match(r, /<type>\/<scope> : <description>/);
+        assert.doesNotMatch(r, /PR body/);
+      }
+    });
+  }
+  test('title forms: -t, --title=, and gh pr edit are all checked', () => {
+    for (const cmd of ['gh pr create -t x', 'gh pr create --title=x', 'gh pr edit 5 --title x', 'gh pr edit 5 -t x', 'gh pr create -ax -t x']) {
+      assert.equal(decide(cmd + ` --body ${q(BODY)}`), 'deny', cmd);
+    }
+  });
+
+  test('missing headings are named in the deny message', () => {
+    const r = reason(`gh pr create --title "${TITLE}" --body ${q(bodyWith(['Summary', 'Changes']))}`);
+    assert.match(r, /missing the headings "## Test plan", "## Follow-ups"/);
+    assert.doesNotMatch(r, /PR title/);
+    assert.match(reason(`gh pr create --title "${TITLE}" --body "just prose"`, PS), /"## Summary", "## Changes", "## Test plan", "## Follow-ups"/);
+  });
+  test('a single missing heading uses the singular form', () => {
+    assert.match(reason(`gh pr edit 5 --body ${q(bodyWith(['Summary', 'Changes', 'Test plan']))}`), /missing the heading "## Follow-ups"\./);
+  });
+  test('bad title and bad body are both reported, then the retry hint', () => {
+    const r = reason('gh pr create --title x --body y');
+    assert.match(r, /PR title/);
+    assert.match(r, /PR body/);
+    assert.match(r, /retry gh pr create/);
+  });
+  test('heading order, case and CRLF do not matter; a heading buried mid-line does not count', () => {
+    const shuffled = ['Follow-ups', 'Test plan', 'Changes', 'Summary'].map((h) => `## ${h.toUpperCase()}\r\ntext\r\n`).join('\r\n');
+    assert.equal(decide(`gh pr create --title "${TITLE}" --body ${q(shuffled)}`), null);
+    assert.equal(decide(`gh pr create --title "${TITLE}" --body ${q('see ## Summary ## Changes ## Test plan ## Follow-ups')}`), 'deny');
+  });
+
+  describe('body from a file or heredoc', () => {
+    test('--body-file / -F with headings pass, without headings deny (naming the heading)', () => {
+      wf('pr-ok.md', BODY);
+      wf('pr-crlf.md', BODY.replace(/\n/g, '\r\n'));
+      wf('pr-bad.md', bodyWith(['Summary', 'Changes', 'Test plan']));
+      for (const cmd of ['--body-file pr-ok.md', '-F pr-ok.md', '--body-file=pr-ok.md', '--body-file pr-crlf.md']) {
+        assert.equal(decide(`gh pr create --title "${TITLE}" ${cmd}`), null, cmd);
+      }
+      assert.equal(decide(`gh pr edit 5 --body-file pr-ok.md`), null);
+      assert.match(reason(`gh pr create --title "${TITLE}" --body-file pr-bad.md`), /"## Follow-ups"/);
+      assert.equal(decide(`gh pr edit 5 -F pr-bad.md`), 'deny');
+    });
+    test('file written by a heredoc earlier in the same command is checked (never touches disk)', () => {
+      const mk = (body) => `cat > pr-heredoc.md <<'EOF'\n${body}EOF\ngh pr create --title "${TITLE}" --body-file pr-heredoc.md`;
+      assert.equal(decide(mk(BODY)), null);
+      assert.match(reason(mk(bodyWith(['Summary']))), /missing the headings "## Changes", "## Test plan", "## Follow-ups"/);
+      assert.ok(!fs.existsSync(path.join(featRepo, 'pr-heredoc.md')));
+    });
+    test('$(cat <<EOF) body is inspected in Bash', () => {
+      const mk = (body) => `gh pr create --title "${TITLE}" --body "$(cat <<'EOF'\n${body}EOF\n)"`;
+      assert.equal(decide(mk(BODY)), null);
+      assert.match(reason(mk(bodyWith(['Summary', 'Changes']))), /"## Test plan"/);
+    });
+    test('PowerShell here-string body is inspected', () => {
+      assert.equal(decide(`gh pr create --title "${TITLE}" --body @"\n${BODY}"@`, featRepo, PS), null);
+      assert.equal(decide(`gh pr create --title "${TITLE}" --body @"\nno headings\n"@`, featRepo, PS), 'deny');
+    });
+    test('attribution in a well-formed PR body is still denied', () => {
+      wf('pr-attrib.md', BODY + '\nCo-Authored-By: Claude <noreply@anthropic.com>\n');
+      assert.match(reason(`gh pr create --title "${TITLE}" --body-file pr-attrib.md`), /attribution/);
+    });
+  });
+
+  describe('content that cannot be inspected is allowed', () => {
+    const allowed = [
+      'gh pr create --fill',
+      'gh pr create --fill --title "feat/guard : ok"',
+      'gh pr create --web',
+      'gh pr edit 5 --add-label bug',
+      'gh pr edit 5 --add-label "x" --add-reviewer someone',
+      'gh pr edit 5 --remove-label wip',
+      'gh pr create -l bug -B develop',
+      `gh pr create --title "${TITLE}" --body-file -`,
+      `gh pr create --title "${TITLE}" --body-file missing-body.md`,
+      'gh pr create --title "$TITLE" --body "$BODY"',
+      'gh pr create --title "feat/x : ${DESC}" --body "${BODY}"',
+      `gh pr create --title "$(git log -1 --format=%s)" --body ${q(BODY)}`,
+      `gh pr create --title "${TITLE}" --body "$(generate-body)"`,
+      'gh pr view 5',
+    ];
+    for (const cmd of allowed) {
+      test(`allow: ${cmd.slice(0, 80)}`, () => assert.equal(decide(cmd), null));
+    }
+    test('PowerShell variables are allowed', () => {
+      assert.equal(decide('gh pr create --title $title --body $body', featRepo, PS), null);
+      assert.equal(decide('gh pr create --title "$title" --body-file $path', featRepo, PS), null);
+    });
+    test('a flag value is not mistaken for a title/body', () => {
+      assert.equal(decide(`gh pr create --assignee -t --title "${TITLE}" --body ${q(BODY)}`), null);
+    });
+  });
+});
+
+describe('review-cycle cap on Agent / Task', () => {
+  const agent = (prompt, tool = 'Agent') => evaluate({ tool_name: tool, tool_input: { prompt } }, {});
+  const table = [
+    ['CYCLE: 1/3', null],
+    ['CYCLE: 3/3', null],
+    ['cycle 2/3', null],
+    ['CYCLE: n/a (tests)', null],
+    ['Review the diff. No cycle marker here.', null],
+    ['CYCLE: 4/3', 'deny'],
+    ['TASK: fix\nCYCLE:   5 / 3\nPRIOR: F1', 'deny'],
+    ['cycle: 4/3', 'deny'],
+    ['CYCLE: 2/3\nCYCLE: 4/3', 'deny'],
+    ['asserting CYCLE: 4/3 is denied\nCYCLE: 1/3', null],
+    ['CYCLE: 2/3 | PRIOR FINDINGS: F1', null],
+    ['CYCLE: 4/3 | PRIOR FINDINGS: F1', 'deny'],
+  ];
+  for (const tool of ['Agent', 'Task']) {
+    for (const [prompt, expected] of table) {
+      test(`${tool} ${expected || 'allow'}: ${prompt.replace(/\n/g, '\\n')}`, () => {
+        const out = agent(prompt, tool);
+        assert.equal(out ? out.hookSpecificOutput.permissionDecision : null, expected);
+      });
+    }
+  }
+  test('deny reason says to escalate to the user, with the offending cycle', () => {
+    const r = agent('CYCLE: 4/3').hookSpecificOutput.permissionDecisionReason;
+    assert.match(r, /CYCLE: 4\/3/);
+    assert.match(r, /Escalate to the user/);
+  });
+  describe('user-approved extension', () => {
+    const Q = '"yes, go to 5"';
+    const ext = [
+      ['CYCLE: 4/3\nAUTHORIZATIONS: extend review cap — user: ' + Q, null],
+      ['CYCLE: 9/3\nAUTHORIZATIONS: extend review cap — user: ' + Q, null],
+      ['CYCLE: 4/3\nAUTHORIZATIONS: extend review cap to 5 — user: ' + Q, null],
+      ['CYCLE: 5/3\nAUTHORIZATIONS: extend review cap to 5 — user: ' + Q, null],
+      ['CYCLE: 6/3\nAUTHORIZATIONS: extend review cap to 5 — user: ' + Q, 'deny'],
+      ['CYCLE: 4/3\nAUTHORIZATIONS: extend review cap', 'deny'],
+      ['CYCLE: 4/3\nAUTHORIZATIONS: extend review cap — user: ""', 'deny'],
+      ['CYCLE: 4/3\nAUTHORIZATIONS: extend review cap — user: "   "', 'deny'],
+      ['CYCLE: 4/3\nAUTHORIZATIONS: extend review cap\nuser said ' + Q, 'deny'],
+      ['CYCLE: 4/3\nAUTHORIZATIONS: none\nextend review cap ' + Q, 'deny'],
+    ];
+    for (const [prompt, expected] of ext) {
+      test(`${expected || 'allow'}: ${prompt.replace(/\n/g, '\\n')}`, () => {
+        const out = agent(prompt);
+        assert.equal(out ? out.hookSpecificOutput.permissionDecision : null, expected);
+      });
+    }
+    test('deny reason names the extension format', () => {
+      const r = agent('CYCLE: 4/3\nAUTHORIZATIONS: extend review cap').hookSpecificOutput.permissionDecisionReason;
+      assert.match(r, /AUTHORIZATIONS: extend review cap to <k>/);
+      assert.match(r, /user: "<quote>"/);
+    });
+    test('deny past an approved limit says so', () => {
+      const r = agent('CYCLE: 6/3\nAUTHORIZATIONS: extend review cap to 5 — user: ' + Q).hookSpecificOutput.permissionDecisionReason;
+      assert.match(r, /approved extension to 5/);
+    });
+  });
+  test('missing or non-string prompt and missing tool_input are allowed', () => {
+    for (const ti of [undefined, {}, { prompt: 42 }, { prompt: null }, { prompt: ['CYCLE: 9/3'] }]) {
+      assert.equal(evaluate({ tool_name: 'Agent', tool_input: ti }, {}), null);
+    }
+  });
+  test('other tools are not subject to the cap', () => {
+    assert.equal(evaluate({ tool_name: 'Read', tool_input: { prompt: 'CYCLE: 9/3' } }, {}), null);
+    assert.equal(decide('echo "CYCLE: 9/3"'), null);
+  });
+  test('DOTCLAUDE_GUARD=off disables the cap', () => {
+    assert.equal(evaluate({ tool_name: 'Agent', tool_input: { prompt: 'CYCLE: 4/3' } }, { DOTCLAUDE_GUARD: 'off' }), null);
+  });
+});
 
 describe('non-matching input and escape hatch', () => {
   test('other tools are ignored', () => assert.equal(evaluate({ tool_name: 'Read', tool_input: { file_path: 'x' } }, {}), null));

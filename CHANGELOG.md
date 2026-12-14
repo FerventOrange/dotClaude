@@ -9,9 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Orchestrator picks the Agent `model` (`haiku`, `sonnet`, or `opus`) for each delegation by task complexity; it sets `model` explicitly on every delegation, with merges and conflict resolution kept on `sonnet` or higher
+- Guard checks `gh pr create` and `gh pr edit`: denies a title not in `<type>/<scope> : <description>` form and a body missing the Summary, Changes, Test plan, or Follow-ups headings
+- Guard enforces the review-cycle cap on `Agent` and `Task` calls: a delegation with `CYCLE: n/3` where n is over 3 is denied unless its `AUTHORIZATIONS:` line has `extend review cap` with a quoted user approval
+- `scripts/validate.js` accepts the `omitClaudeMd` agent key
 
 ### Changed
-- Orchestrator never assumes: intent, scope, defaults, and design choices are confirmed with the user through AskUserQuestion before delegating, and subagents return `NEEDS_CLARIFICATION` instead of proceeding on an unconfirmed assumption
+- Orchestrator asks the user (AskUserQuestion) only when different readings of a request would lead to materially different work, or before an unauthorized destructive step; routine judgment calls are made and stated. This replaces the earlier never-assume rule and the 80% confidence threshold
+- Orchestrator does small changes itself and delegates larger, parallel, or context-heavy work
+- Review process: each change gets a fresh full review, then delta re-reviews after fixes; confirm and quick passes do not count as cycles; one cycle counter (max 3) covers all reviews; work is committed before each pass
+- All agents set `omitClaudeMd: true`; delegations pass project context explicitly in a PROJECT field
+- Guard hook matcher in `settings/settings.json` is now `Bash|PowerShell|Agent|Task`
+
+### Removed
+- PR hygiene checks from `review-agent`; the guard now enforces PR title and body format
 
 ## [3.2.0] - 2026-10-21
 

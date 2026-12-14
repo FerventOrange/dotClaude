@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// dotClaude PreToolUse guard: denies or asks on risky git/gh commands (Bash and PowerShell tools).
+// dotClaude PreToolUse guard: denies or asks on risky git/gh commands (Bash and PowerShell tools),
+// checks gh pr create/edit title and body format, and enforces the review-cycle cap on Agent/Task calls.
 // Fails open: any internal error allows the command. Disable with DOTCLAUDE_GUARD=off.
 const fs = require('fs');
 const os = require('os');
@@ -18,6 +19,23 @@ const MESSAGE_SHORTS = { git: ['m', 'FCct'], gh: ['btn', ''] }; // [message lett
 const MESSAGE_CMDS = new Set(['commit', 'tag', 'notes', 'merge', 'pr create', 'pr edit', 'pr comment', 'pr review', 'pr merge',
   'issue create', 'issue edit', 'issue comment', 'release create', 'release edit']);
 const MESSAGE_FILE_FLAGS = ['-F', '--file', '--body-file', '--notes-file'];
+// PR hygiene (CONTRIBUTING.md): title `<type>/<scope> : <description>`, body with the git-agent sections.
+const PR_TITLE = /^(feat|fix|docs|refactor|test|chore|perf|ci|build|style)\/[a-z0-9][a-z0-9._-]* : \S.*/;
+const PR_TITLE_FORMAT = '<type>/<scope> : <description> (type: feat|fix|docs|refactor|test|chore|perf|ci|build|style; scope: lowercase [a-z0-9._-])';
+const PR_SECTIONS = ['Summary', 'Changes', 'Test plan', 'Follow-ups'];
+// Flags of gh pr create/edit that take a value (so the value is never mistaken for a flag).
+const PR_VALUE_FLAGS = new Set(['-a', '--assignee', '-B', '--base', '-H', '--head', '-l', '--label', '-m', '--milestone', '-p', '--project',
+  '-r', '--reviewer', '-T', '--template', '-R', '--repo', '--add-assignee', '--add-label', '--add-project', '--add-reviewer',
+  '--remove-assignee', '--remove-label', '--remove-project', '--remove-reviewer']);
+// Shell expansion in a value means its real content is unknown at hook time.
+const EXPANSION = /\$[({A-Za-z_]/;
+// `$(cat <<'EOF' ... EOF)` inside a quoted argument: the inner text is the real content.
+const CAT_HEREDOC = /^\s*\$\(\s*cat\s*<<-?\s*(['"]?)(\w+)\1[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\2[ \t]*\r?\n?\s*\)\s*$/;
+// Review-cycle cap: delegation prompts carry `CYCLE: <n>/<m>`.
+const CYCLE = /^[ \t]*CYCLE[ \t]*:[ \t]*(\d+)[ \t]*\/[ \t]*(\d+)/gim;
+const MAX_CYCLES = 3;
+const EXTEND_LINE = /^[ \t]*AUTHORIZATIONS[ \t]*:.*\bextend review cap\b.*$/gim;
+const QUOTED = /"[^"\n]*\S[^"\n]*"/;
 const GH_API_RISKY_PATH = /^\/?repos\/[^/]+\/[^/]+(\/(branches|rulesets|git\/refs|collaborators|hooks|environments|actions|keys|pages)(\/.*)?)?\/?$/;
 
 // ---- tokenizer: split into segments on unquoted && || ; | & ( ) newlines; strip quotes ----
@@ -220,6 +238,58 @@ function ghApiRisky(args) {
   return GH_API_RISKY_PATH.test(p) && `gh api ${method} ${p} changes repository settings, branches, or protection. Confirm with the user first.`;
 }
 
+// ---- PR hygiene: gh pr create / gh pr edit ----
+// Explicit --title/-t, --body/-b and --body-file/-F values (attached or separate), skipping other flags' values.
+function prFields(args) {
+  const out = { titles: [], bodies: [], bodyFiles: [] };
+  const LONG = { '--title': 'titles', '--body': 'bodies', '--body-file': 'bodyFiles' };
+  const SHORT = { t: 'titles', b: 'bodies', F: 'bodyFiles' };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') break;
+    const eq = a.indexOf('=');
+    const name = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    if (LONG[name]) {
+      if (name !== a) out[LONG[name]].push(a.slice(eq + 1));
+      else if (args[i + 1] !== undefined) out[LONG[name]].push(args[++i]);
+    } else if (/^-[A-Za-z]/.test(a) && SHORT[a[1]]) {
+      if (a.length > 2) out[SHORT[a[1]]].push(a.slice(2));
+      else if (args[i + 1] !== undefined) out[SHORT[a[1]]].push(args[++i]);
+    } else if (PR_VALUE_FLAGS.has(a)) i++;
+  }
+  return out;
+}
+
+// Real text of a value, or null when it can't be known (shell/PowerShell expansion).
+function literal(v) {
+  const m = CAT_HEREDOC.exec(v);
+  if (m) return m[3];
+  return EXPANSION.test(v) ? null : v;
+}
+
+function prHygiene(c, state) {
+  const f = prFields(c.args);
+  const reasons = [];
+  for (const t of f.titles) {
+    const v = literal(t);
+    if (v !== null && !PR_TITLE.test(v)) reasons.push(`PR title "${v.slice(0, 120)}" does not match the required format ${PR_TITLE_FORMAT}, e.g. "feat/guard : check pr titles".`);
+  }
+  const bodies = f.bodies.map(literal);
+  for (const p of f.bodyFiles) {
+    if (p === '-') continue; // stdin: content not inspectable here
+    const file = toPath(c.dir, p);
+    const w = state.writes.filter((x) => samePath(x.file, file)).pop(); // written earlier in this same command
+    if (w) { bodies.push(w.text); continue; }
+    try { if (fs.statSync(file).size < MAX_BYTES) bodies.push(fs.readFileSync(file, 'utf8')); } catch { /* unreadable: allow */ }
+  }
+  for (const b of bodies) {
+    if (b === null) continue;
+    const missing = PR_SECTIONS.filter((h) => !new RegExp(`^##[ \\t]+${h}[ \\t]*\\r?$`, 'im').test(b));
+    if (missing.length) reasons.push(`PR body is missing the heading${missing.length > 1 ? 's' : ''} ${missing.map((h) => '"## ' + h + '"').join(', ')}. The body must contain the sections ${PR_SECTIONS.map((h) => '"## ' + h + '"').join(', ')}, each on its own line.`);
+  }
+  return reasons.length ? reasons.join(' ') + ` Fix it and retry gh ${c.sub}.` : false;
+}
+
 // ---- rules: first matching tool+sub, check returns a reason string when it fires ----
 const RULES = [
   { decision: 'deny', tool: 'git', subs: ['commit'], check: (c) => c.onDefault() && `Committing directly to the default branch '${c.branch()}' is blocked. Create a feature branch first (git switch -c feat/<name>), commit there, and open a PR.` },
@@ -235,6 +305,7 @@ const RULES = [
   { decision: 'ask', tool: 'git', subs: ['tag'], check: (c) => hasFlag(c.args, ['--delete'], 'd') && 'Deleting a tag. Confirm with the user first.' },
   { decision: 'ask', tool: 'git', subs: ['branch'], check: (c) => (hasFlag(c.args, [], 'D') || (hasFlag(c.args, ['--delete'], 'd') && hasFlag(c.args, ['--force'], 'f'))) && 'git branch -D force-deletes a local branch even if unmerged. Confirm with the user, or use git branch -d.' },
   { decision: 'ask', tool: 'git', subs: ['worktree'], check: (c) => c.args[0] === 'remove' && hasFlag(c.args, ['--force'], 'f') && 'git worktree remove --force discards uncommitted changes in that worktree. Confirm with the user.' },
+  { decision: 'deny', tool: 'gh', subs: ['pr create', 'pr edit'], check: (c) => prHygiene(c, c.state) },
   { decision: 'ask', tool: 'gh', subs: ['pr merge'], check: () => 'Merging a PR requires explicit user approval.' },
   { decision: 'ask', tool: 'gh', subs: ['release create', 'release delete'], check: (c) => `gh ${c.sub} publishes or removes a release. Confirm with the user.` },
   { decision: 'ask', tool: 'gh', subs: ['repo edit', 'repo delete'], check: (c) => `gh ${c.sub} changes or removes the repository. Confirm with the user.` },
@@ -306,9 +377,37 @@ function hasAttribution(messages, files) {
   return texts.some((t) => ATTRIBUTION.some((re) => re.test(t)));
 }
 
+// Agent/Task: deny a delegation whose prompt says CYCLE: n/m with n over the cap. Anything else passes.
+function cycleCap(toolInput) {
+  const prompt = toolInput && toolInput.prompt;
+  if (typeof prompt !== 'string') return null;
+  let over = null;
+  for (const m of prompt.matchAll(CYCLE)) if (Number(m[1]) > MAX_CYCLES && (!over || Number(m[1]) > Number(over[1]))) over = m;
+  if (!over) return null;
+  // A user-approved extension: an AUTHORIZATIONS line with "extend review cap" and a quoted user approval.
+  let allowed = false;
+  let limit = 0;
+  for (const line of prompt.match(EXTEND_LINE) || []) {
+    if (!QUOTED.test(line)) continue;
+    const to = /\bextend review cap\s+to\s+(\d+)/i.exec(line);
+    if (!to) { allowed = true; limit = Infinity; break; }
+    allowed = true;
+    limit = Math.max(limit, Number(to[1]));
+  }
+  if (allowed && Number(over[1]) <= limit) return null;
+  return `The ${MAX_CYCLES}-cycle review cap is reached (prompt says CYCLE: ${over[1]}/${over[2]}${allowed ? `, beyond the approved extension to ${limit}` : ''}). Do not delegate another review/fix cycle. Escalate to the user with the open findings (ids and summaries) and the options (e.g. accept as is, fix specific findings, change scope, or abandon). Extending the cap needs the user's explicit approval, quoted on an \`AUTHORIZATIONS: extend review cap to <k> — user: "<quote>"\` line in the prompt.`;
+}
+
+const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'dotClaude guard: ' + reason } });
+
 function evaluate(input, env = process.env) {
   if (String(env.DOTCLAUDE_GUARD || '').toLowerCase() === 'off') return null;
-  if (!input || (input.tool_name !== 'Bash' && input.tool_name !== 'PowerShell')) return null;
+  if (!input) return null;
+  if (input.tool_name === 'Agent' || input.tool_name === 'Task') {
+    const reason = cycleCap(input.tool_input);
+    return reason ? deny(reason) : null;
+  }
+  if (input.tool_name !== 'Bash' && input.tool_name !== 'PowerShell') return null;
   const cmd = input.tool_input && input.tool_input.command;
   if (typeof cmd !== 'string' || !cmd.trim()) return null;
   const state = { cwd: input.cwd || process.cwd(), repos: {}, hits: [], texts: [], files: [], writes: [] };
@@ -316,13 +415,13 @@ function evaluate(input, env = process.env) {
   if (hasAttribution(state.texts, state.files)) {
     state.hits.push({ decision: 'deny', reason: 'Claude attribution (a Co-Authored-By: Claude trailer or a "Generated with [Claude Code]" footer) is not allowed in commit messages or PR/issue text. Remove it and retry.' });
   }
-  const deny = state.hits.filter((h) => h.decision === 'deny');
-  const pick = deny.length ? deny : state.hits;
+  const denies = state.hits.filter((h) => h.decision === 'deny');
+  const pick = denies.length ? denies : state.hits;
   if (!pick.length) return null;
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      permissionDecision: deny.length ? 'deny' : 'ask',
+      permissionDecision: denies.length ? 'deny' : 'ask',
       permissionDecisionReason: 'dotClaude guard: ' + [...new Set(pick.map((h) => h.reason))].join(' '),
     },
   };
