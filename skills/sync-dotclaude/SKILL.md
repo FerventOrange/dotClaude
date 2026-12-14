@@ -10,7 +10,7 @@ disable-model-invocation: true
 Root-orchestrator procedure for syncing the installed dotClaude config with its repo. Arguments (optional): `$ARGUMENTS` — install level (`user` | `project` | `both`), `dry-run`, or `force`.
 
 ## 0. Before starting
-- Below **80%** confidence about level or intent: ask the user.
+- Level defaults to `user`; ask only when the arguments or request point to a different level or intent.
 - `force` in the arguments is not approval by itself if the user's intent is unclear; confirm what it replaces (CLAUDE.md with backup, legacy agent dirs, existing statusLine) before passing it on.
 
 ## Steps
@@ -25,7 +25,7 @@ Root-orchestrator procedure for syncing the installed dotClaude config with its 
    AUTHORIZATIONS: <"user approved --force: replace CLAUDE.md (backup), remove legacy agents, replace statusLine" | "none">
    ```
 4. **Handle result**
-   - `BLOCKED` on local changes, non-default branch, or non-fast-forward — show the reason; ask the user how to proceed (commit via git-agent, stash, or abort). Never discard changes without approval.
+   - `BLOCKED` on local changes, non-default branch, or non-fast-forward — show the reason; ask the user how to proceed (commit via git-agent, stash, or abort). Discarding changes needs the user's explicit approval.
    - Installer kept items (CLAUDE.md, legacy dirs, statusLine) — show them and the exact `--force` command; re-run with force only on explicit approval.
    - Missing `node` — tell the user Node.js >= 18 is required for hooks/statusline.
 5. **Report changes** — from agent-manager's `PULLED`, `AGENTS_CHANGED`, `SKILLS_CHANGED`, and `KEPT`, plus `git -C <repo> log --oneline <old>..<new>` and `git -C <repo> diff --stat <old>..<new>`. Group by agents, skills, hooks/statusline, settings, CLAUDE.md.
@@ -33,8 +33,8 @@ Root-orchestrator procedure for syncing the installed dotClaude config with its 
 
 ## Rules
 - Root does not pull, install, or copy files itself; agent-manager does.
-- Never edit installed copies under `~/.claude/` to "fix" a sync; fixes go to the repo via `/ship`.
-- A guard-hook denial is final: report it, never work around it.
+- Fix sync problems in the repo via `/ship`, not in installed copies under `~/.claude/`; the next sync overwrites them.
+- A guard-hook denial is final: report it instead of working around it.
 - Run agent-manager and any git-agent step in the **foreground** — background subagents cannot surface guard `ask` prompts.
 
 ## Report to user

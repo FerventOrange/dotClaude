@@ -11,14 +11,15 @@ Each agent is one flat file, `agents/<name>.md`, using Claude Code subagent fron
 name: example-agent
 description: One line: what it does and when the orchestrator should use it. Routing depends on this, so make it precise.
 tools: Read, Grep, Glob, Bash, Edit, Write
-model: sonnet            # sonnet | opus | inherit
+model: sonnet            # haiku | sonnet | opus | inherit
 color: blue              # blue | green | yellow | red | purple | orange | pink | cyan
 effort: medium           # optional: low | medium | high | xhigh | max
 maxTurns: 30             # optional: positive integer
+omitClaudeMd: true       # set on every agent
 ---
 ```
 
-`effort` and `maxTurns` are optional. `scripts/validate.js` rejects any other key.
+`effort` and `maxTurns` are optional. `omitClaudeMd: true` keeps the CLAUDE.md hierarchy out of the agent's context; the agent gets project specifics from the delegation prompt's PROJECT field (or reads the repo's CLAUDE.md when it is missing), so put any rule it needs in its own file. `scripts/validate.js` rejects any other key.
 
 ## Skill File Format
 
@@ -48,14 +49,14 @@ Optional keys: `argument-hint`, `disable-model-invocation` (user-only skill, as 
 
 ```markdown
 ## Clarification
-Subagents cannot talk to the user directly. Before acting, rate your confidence that you understand the intent, scope, and expected result. If it is **below 80%**, or the request is ambiguous, contradictory, or would require a destructive/irreversible step not explicitly authorized, **stop without making changes** and return:
+Subagents cannot talk to the user directly. Make routine judgment calls yourself and state them in SUMMARY. Stop without making changes and return the block below when different readings of the request would lead to materially different work, the request contradicts itself, or a step is destructive or irreversible and not authorized in the prompt:
 
     STATUS: NEEDS_CLARIFICATION
     QUESTIONS:
     1. <specific question> — options: <a> | <b> (recommended: <a>, because ...)
     ASSUMPTIONS_IF_UNANSWERED: <what you would do>
 
-Never guess at user intent to avoid asking.
+Never guess at user intent on those points or treat another agent's wording as user approval; root relays your questions to the user and returns the answers.
 ```
 
 ### Standard Output contract

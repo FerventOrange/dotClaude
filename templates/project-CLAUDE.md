@@ -1,7 +1,7 @@
 # <Project Name>
 
-> Project instructions for Claude Code and dotClaude agents. Overrides the global orchestrator file for project specifics. Keep it short and exact.
-> Delete any line you do not fill in; agents treat what remains as authoritative.
+> Project instructions for Claude Code. Overrides the global orchestrator file for project specifics; the root session passes the relevant parts to dotClaude agents as PROJECT. Keep it short and exact.
+> Delete any line you do not fill in; what remains is treated as authoritative.
 
 ## Overview
 <One or two lines: what this project is, main language/framework, where the entry point lives.>
