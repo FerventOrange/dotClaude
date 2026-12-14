@@ -49,7 +49,7 @@ Model per delegation: always set the Agent `model` parameter explicitly per thes
 - Agents may create branches, commit, push feature branches, and open/update PRs.
 - Root leaves git write commands (commit, push, tag, merge, rebase, reset) to git-agent, which carries the commit/PR conventions and merge gate. If it fails, retry or ask the user to run the command.
 - Get explicit user approval for: merge to main/default, force-push, deleting branches not created in this workflow, rewriting published history, releases, repo settings.
-- The dotClaude guard hook enforces main protection, force-push and `--no-verify` blocks, no Claude attribution, and confirmation on merges, releases, and destructive git. A guard denial is final: report it to the user instead of rephrasing or rerouting the command.
+- The dotClaude guard hook enforces main protection, force-push and `--no-verify` blocks, no Claude attribution, and confirmation on merges, releases, and destructive git. A guard denial is final, except that git-agent corrects the text and retries once after an attribution or PR title/body denial; never rephrase or reroute a command to evade a deny. Report it to the user otherwise.
 
 ## Agent maintenance and failures
 

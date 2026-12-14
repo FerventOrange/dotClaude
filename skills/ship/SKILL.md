@@ -39,7 +39,7 @@ The review prompt carries TASK (with acceptance criteria), SCOPE, the diff targe
 
 A PR head with other changes since approval gets a delta pass against the approved sha.
 
-One cycle counter covers branch review, fix re-reviews, PR review, and delta reviews. Every review-agent and fix delegation carries `CYCLE: <n>/3` in exactly that form. A pass that reviews new content (full, delta, quick) takes the next number; a fix carries the number of the review it answers; a confirm pass keeps the current number because it reviews nothing new. The guard denies any delegation with `CYCLE: n/3` where n > 3 unless the prompt carries the extension marker below.
+One cycle counter covers branch review, fix re-reviews, PR review, and delta reviews. Every review-agent and fix delegation carries `CYCLE: <n>/3` in exactly that form. A pass that reviews new content (full, delta) takes the next number; a fix carries the number of the review it answers; confirm and quick passes keep the current number because they review no new substantive content. The guard denies any delegation with `CYCLE: n/3` where n > 3 unless the prompt carries the extension marker below.
 
 If BLOCKING or MAJOR findings remain after cycle 3, stop and escalate to the user with the open findings and options (accept and track as follow-ups, the user fixes them, change scope, abandon). If the user approves more cycles, the count continues (n > 3) and every later review and fix delegation carries this line in AUTHORIZATIONS, quoting the user's actual words: `AUTHORIZATIONS: extend review cap to <k> — user: "<quote>"`. Write it only after the user explicitly approves; the guard allows n > 3 only with it, and n ≤ k.
 
@@ -66,7 +66,7 @@ Put in AUTHORIZATIONS only what the user said; a guess forwarded as a user decis
 
 ## Handling agent results
 - `NEEDS_CLARIFICATION` — relay questions (with options and recommendation) to the user; re-run with answers.
-- `BLOCKED` — report the reason. A guard-hook denial is final: report it instead of rephrasing or rerouting the command.
+- `BLOCKED` — report the reason. A guard-hook denial is final, except that git-agent corrects the text and retries once after an attribution or PR title/body denial; never rephrase or reroute a command to evade a deny. Report it otherwise.
 - `FOLLOW_UPS` — list for the user; offer a separate branch or issue instead of fixing them in this change.
 - Tool/permission error — retry the agent once; on a repeat, diagnose and report.
 - Steps that can trigger a guard `ask` (merge, release create, branch/tag deletion, force-push, `worktree remove --force`): run git-agent in the **foreground** — background subagents cannot surface guard `ask` prompts.

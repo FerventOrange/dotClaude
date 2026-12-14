@@ -32,7 +32,7 @@ const EXPANSION = /\$[({A-Za-z_]/;
 // `$(cat <<'EOF' ... EOF)` inside a quoted argument: the inner text is the real content.
 const CAT_HEREDOC = /^\s*\$\(\s*cat\s*<<-?\s*(['"]?)(\w+)\1[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\2[ \t]*\r?\n?\s*\)\s*$/;
 // Review-cycle cap: delegation prompts carry `CYCLE: <n>/<m>`.
-const CYCLE = /\bCYCLE\s*:\s*(\d+)\s*\/\s*(\d+)/gi;
+const CYCLE = /^[ \t]*CYCLE[ \t]*:[ \t]*(\d+)[ \t]*\/[ \t]*(\d+)/gim;
 const MAX_CYCLES = 3;
 const EXTEND_LINE = /^[ \t]*AUTHORIZATIONS[ \t]*:.*\bextend review cap\b.*$/gim;
 const QUOTED = /"[^"\n]*\S[^"\n]*"/;

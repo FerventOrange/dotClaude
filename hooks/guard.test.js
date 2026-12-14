@@ -340,7 +340,10 @@ describe('review-cycle cap on Agent / Task', () => {
     ['CYCLE: 4/3', 'deny'],
     ['TASK: fix\nCYCLE:   5 / 3\nPRIOR: F1', 'deny'],
     ['cycle: 4/3', 'deny'],
-    ['CYCLE: 2/3 then later CYCLE: 4/3', 'deny'],
+    ['CYCLE: 2/3\nCYCLE: 4/3', 'deny'],
+    ['asserting CYCLE: 4/3 is denied\nCYCLE: 1/3', null],
+    ['CYCLE: 2/3 | PRIOR FINDINGS: F1', null],
+    ['CYCLE: 4/3 | PRIOR FINDINGS: F1', 'deny'],
   ];
   for (const tool of ['Agent', 'Task']) {
     for (const [prompt, expected] of table) {

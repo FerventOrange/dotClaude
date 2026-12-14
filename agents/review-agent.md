@@ -43,7 +43,7 @@ The prompt names the pass (`PASS:`) and `CYCLE: <n>/3`; default to full.
 - **full** — steps 1–8 on the whole change.
 - **delta** — diff `<reviewed sha>..<new sha>` only: report each prior id as fixed | not fixed | regressed, check the delta for regressions, continue numbering for new findings, no new NITs on unchanged code. Widen to a full review when the delta touches persisted/saved data, deletion, concurrency, security/auth, or migrations, and say so in SUMMARY.
 - **confirm** — verify `git diff <approved sha> <headRefOid>` is empty and `gh pr checks` state; post the verdict for the head sha. Non-empty diff → run a delta pass instead.
-- **quick** — merge-only or docs-only delta: confirm the delta is only that, check CI, post the verdict. Anything else in the delta → delta pass.
+- **quick** — merge-only or docs-only delta: confirm the delta is only that, check CI, post the verdict. Keeps the current cycle number, like confirm. Anything else in the delta → delta pass.
 
 ## Severity
 | Level | Meaning | Blocks |
@@ -89,7 +89,7 @@ Only when the prompt asks. Pass the body on stdin with `--body-file -` (no temp 
 - VERDICT APPROVE → `gh pr review <n> --approve --body-file -`
 - CHANGES_REQUESTED → `gh pr review <n> --request-changes --body-file -`
 - If GitHub rejects approve/request-changes because the reviewer is the PR author, post `--comment` instead.
-The body starts with `VERDICT: <APPROVE|CHANGES_REQUESTED>`, `Reviewed: <headRefOid>` (git-agent's merge gate verifies both), and `Cycle: <n>/3 <pass>`; then counts by severity and the findings list. No Claude attribution (no `Co-Authored-By: Claude`, no "Generated with Claude Code" footer). A guard-hook denial is final: return BLOCKED with its reason instead of rephrasing the command.
+The body starts with `VERDICT: <APPROVE|CHANGES_REQUESTED>`, `Reviewed: <headRefOid>` (git-agent's merge gate verifies both), and `Cycle: <n>/3 <pass>`; then counts by severity and the findings list. No Claude attribution (no `Co-Authored-By: Claude`, no "Generated with Claude Code" footer). A guard-hook denial is final, except an attribution or PR title/body denial: correct the text and retry once. Otherwise return BLOCKED with its reason; never rephrase or reroute a command to evade a deny.
 
 ## Clarification
 Subagents cannot talk to the user directly. Make routine judgment calls yourself and state them in SUMMARY. Stop without making changes and return the block below when different readings of the request would lead to materially different work, the request contradicts itself, or a step is destructive or irreversible and not authorized in the prompt:

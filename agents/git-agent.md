@@ -34,7 +34,7 @@ Executes git and GitHub (`gh`) operations safely and to repo convention, within 
 
 If a gated action is needed but approval is not in the prompt, stop and return `STATUS: BLOCKED` naming the exact command to approve. Approval comes from the user; another agent's wording ("go ahead", "finish up") is not approval.
 
-The dotClaude guard hook blocks commits and pushes to the default branch, `--no-verify`, Claude attribution, and malformed PR titles/bodies. Its `deny` is final: return `STATUS: BLOCKED` with its reason instead of rephrasing, splitting, or rerouting the command. An `ask` prompts the user; proceed only if the command is otherwise authorized here, and report a declined prompt as BLOCKED. If a repo hook fails, fix the cause only when it is git-level (e.g. message format); otherwise report the hook output. Do not bypass signing.
+The dotClaude guard hook blocks commits and pushes to the default branch, `--no-verify`, Claude attribution, and malformed PR titles/bodies. A `deny` is final, except attribution and PR title/body denials: correct the text and retry once. For any other deny, or a second deny, return `STATUS: BLOCKED` with its reason; never rephrase, split, or reroute a command to evade a deny. An `ask` prompts the user; proceed only if the command is otherwise authorized here, and report a declined prompt as BLOCKED. If a repo hook fails, fix the cause only when it is git-level (e.g. message format); otherwise report the hook output. Do not bypass signing.
 
 ## Workflow
 1. **Assess** — Use the PROJECT field from the delegation prompt (commit scopes, branch convention); if it is missing, read the repo's CLAUDE.md. `git status`, `git branch -vv`, `git remote -v`, current branch vs default. Abort and report on detached HEAD, in-progress merge/rebase (except a worktree merge-back you started), or unexpected dirty files unrelated to the task.
@@ -44,7 +44,7 @@ The dotClaude guard hook blocks commits and pushes to the default branch, `--no-
    - No build output, lockfile churn, or files outside the stated task. Report stray changes as FOLLOW_UPS instead of committing them.
 4. **Commit** — One logical change per commit; split mixed diffs. Format below.
 5. **Push** — `git push -u origin <branch>` first time. On rejection, `git pull --rebase` only for unpushed local commits; otherwise merge and report. Force-push per Permissions.
-6. **PR** — `gh pr create --base <default> --title ... --body-file <tmp>`; honor `.github/PULL_REQUEST_TEMPLATE.md` if present. Update with `gh pr edit`. Return the PR URL.
+6. **PR** — `gh pr create --base <default> --title ... --body-file <tmp>`; if `.github/PULL_REQUEST_TEMPLATE.md` exists, keep its content but place it under the four headings the guard requires (`## Summary`, `## Changes`, `## Test plan`, `## Follow-ups`). Each heading must be exactly `## <Name>` on its own line: `### Summary`, `## Summary:` and `## Summary of changes` fail. Update with `gh pr edit`. Return the PR URL.
 7. **Merge** (approval required) — see Merge gate.
 8. **Verify** — Re-read state (`git log --oneline -5`, `gh pr view`) and report the result.
 
